@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aquarium-coral-recall"
+version = "0.1.0"
+description = "Marine live coral multi-lane recall, CITES compliance gate, and thermal shipping embargo engine."
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]

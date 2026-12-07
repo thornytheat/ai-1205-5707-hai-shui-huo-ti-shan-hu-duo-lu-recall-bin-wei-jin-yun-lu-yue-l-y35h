@@ -1,0 +1,115 @@
+{
+  "scenarios": [
+    {
+      "scenario_id": "SCN-SPS-NORMAL",
+      "label": "High-PAR SPS reef tank searching Acropora tenuis / millepora on mild SZ-SH route",
+      "query": "高光强水流 Acropora tenuis 长枝 SPS 草莓蛋糕",
+      "ship_ts": "2026-12-05T14:00:00Z",
+      "route_corridor": "SZ-SH",
+      "tank": {
+        "par_umol": 355.0,
+        "flow_index": 0.86,
+        "alk_dkh": 7.8,
+        "salinity_ppt": 35.0,
+        "calcium_ppm": 430.0,
+        "magnesium_ppm": 1340.0,
+        "nitrate_ppm": 3.0,
+        "temp_c": 25.2,
+        "experience_tier": 4.5
+      },
+      "relevant_skus": {
+        "CORAL-ACRO-001": 3,
+        "CORAL-ACRO-002": 3,
+        "CORAL-MONTI-004": 2,
+        "CORAL-SERI-006": 2
+      }
+    },
+    {
+      "scenario_id": "SCN-LPS-MIXED-CITES",
+      "label": "LPS nano tank searching gold torch / red goniopora / trachyphyllia at exact CITES expiry edge",
+      "query": "红单胞 24K金火柴头 澳洲八字脑 Euphyllia LPS",
+      "ship_ts": "2026-12-05T12:00:00Z",
+      "route_corridor": "HK-SH",
+      "tank": {
+        "par_umol": 135.0,
+        "flow_index": 0.38,
+        "alk_dkh": 8.4,
+        "salinity_ppt": 34.7,
+        "calcium_ppm": 425.0,
+        "magnesium_ppm": 1330.0,
+        "nitrate_ppm": 11.5,
+        "temp_c": 25.5,
+        "experience_tier": 3.0
+      },
+      "relevant_skus": {
+        "CORAL-EUPH-007": 3,
+        "CORAL-GONI-009": 3,
+        "CORAL-EUPH-008": 2,
+        "CORAL-ACAN-011": 2
+      }
+    },
+    {
+      "scenario_id": "SCN-COLD-EMBARGO-MORNING",
+      "label": "Winter Harbin route < 2.0C triggers cold-snap embargo at 08:30Z",
+      "query": "新手LPS 瓦片 纽扣 糖果脑",
+      "ship_ts": "2026-12-05T08:30:00Z",
+      "route_corridor": "QD-HRB",
+      "tank": {
+        "par_umol": 120.0,
+        "flow_index": 0.35,
+        "alk_dkh": 8.4,
+        "salinity_ppt": 34.6,
+        "calcium_ppm": 420.0,
+        "magnesium_ppm": 1315.0,
+        "nitrate_ppm": 12.0,
+        "temp_c": 25.3,
+        "experience_tier": 2.0
+      },
+      "relevant_skus": {
+        "CORAL-ACAN-011": 2,
+        "CORAL-ZOAN-013": 3,
+        "CORAL-MONTI-004": 2
+      }
+    },
+    {
+      "scenario_id": "SCN-HEAT-EMBARGO-ROUTE",
+      "label": "Extreme > 36.0C route corridor triggers heat-wave embargo",
+      "query": "Euphyllia 金榔头 优雅珊瑚",
+      "ship_ts": "2026-12-05T15:00:00Z",
+      "route_corridor": "GZ-TP",
+      "tank": {
+        "par_umol": 130.0,
+        "flow_index": 0.40,
+        "alk_dkh": 8.3,
+        "salinity_ppt": 34.6,
+        "calcium_ppm": 425.0,
+        "magnesium_ppm": 1320.0,
+        "nitrate_ppm": 11.0,
+        "temp_c": 25.5,
+        "experience_tier": 2.8
+      },
+      "relevant_skus": {
+        "CORAL-EUPH-008": 3
+      }
+    },
+    {
+      "scenario_id": "SCN-DEGRADED-EMPTY-RELEVANT",
+      "label": "Unmatched freshwater/extreme query producing empty relevant set and zero-division edge",
+      "query": "淡水草缸莫斯水草泥 零盐度",
+      "ship_ts": "2026-12-05T10:00:00Z",
+      "route_corridor": "SZ-SH",
+      "tank": {
+        "par_umol": 35.0,
+        "flow_index": 0.05,
+        "alk_dkh": 4.2,
+        "salinity_ppt": 0.5,
+        "calcium_ppm": 60.0,
+        "magnesium_ppm": 120.0,
+        "nitrate_ppm": 45.0,
+        "temp_c": 22.0,
+        "experience_tier": 1.0
+      },
+      "relevant_skus": {}
+    }
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  "cites_permits": [
+    {
+      "permit_id": "CITES-ID-2026-8801",
+      "origin_region": "Indonesia-Mariculture",
+      "appendix": "II",
+      "status": "ACTIVE",
+      "valid_from": "2026-01-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "quota_cap": 200
+    },
+    {
+      "permit_id": "CITES-AU-2026-4102",
+      "origin_region": "Australia-QLD",
+      "appendix": "II",
+      "status": "ACTIVE",
+      "valid_from": "2026-06-01T00:00:00Z",
+      "valid_until": "2027-06-01T00:00:00Z",
+      "quota_cap": 120
+    },
+    {
+      "permit_id": "CITES-FJ-2026-1099",
+      "origin_region": "Fiji-Mariculture",
+      "appendix": "II",
+      "status": "ACTIVE",
+      "valid_from": "2026-03-01T00:00:00Z",
+      "valid_until": "2027-03-01T00:00:00Z",
+      "quota_cap": 80
+    },
+    {
+      "permit_id": "CITES-HK-2026-3004",
+      "origin_region": "Cultured-HK",
+      "appendix": "II",
+      "status": "ACTIVE",
+      "valid_from": "2026-01-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "quota_cap": 500
+    },
+    {
+      "permit_id": "CITES-RS-2026-0091",
+      "origin_region": "RedSea-Wild",
+      "appendix": "II",
+      "status": "ACTIVE",
+      "valid_from": "2026-01-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "quota_cap": 40
+    },
+    {
+      "permit_id": "CITES-AU-2026-EXPIRED",
+      "origin_region": "Australia-QLD",
+      "appendix": "II",
+      "status": "ACTIVE",
+      "valid_from": "2025-12-01T00:00:00Z",
+      "valid_until": "2026-12-05T12:00:00Z",
+      "quota_cap": 60
+    },
+    {
+      "permit_id": "CITES-ID-2026-REVOKED",
+      "origin_region": "Indonesia-Mariculture",
+      "appendix": "II",
+      "status": "REVOKED",
+      "valid_from": "2026-01-01T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "quota_cap": 50
+    }
+  ],
+  "weather_corridors": [
+    {
+      "window_id": "WX-SZ-SH-NORMAL",
+      "corridor": "SZ-SH",
+      "start_ts": "2026-12-05T00:00:00Z",
+      "end_ts": "2026-12-06T00:00:00Z",
+      "min_route_temp_c": 14.5,
+      "max_route_temp_c": 22.0,
+      "advisory": "CLEAR"
+    },
+    {
+      "window_id": "WX-HK-SH-MILD",
+      "corridor": "HK-SH",
+      "start_ts": "2026-12-05T00:00:00Z",
+      "end_ts": "2026-12-06T00:00:00Z",
+      "min_route_temp_c": 11.2,
+      "max_route_temp_c": 21.5,
+      "advisory": "INSULATED_PACK"
+    },
+    {
+      "window_id": "WX-QD-HRB-COLD-MORNING",
+      "corridor": "QD-HRB",
+      "start_ts": "2026-12-05T00:00:00Z",
+      "end_ts": "2026-12-05T12:00:00Z",
+      "min_route_temp_c": -6.5,
+      "max_route_temp_c": 1.2,
+      "advisory": "COLD_SNAP_EMBARGO"
+    },
+    {
+      "window_id": "WX-QD-HRB-AFTERNOON-THAW",
+      "corridor": "QD-HRB",
+      "start_ts": "2026-12-05T12:00:00Z",
+      "end_ts": "2026-12-06T00:00:00Z",
+      "min_route_temp_c": 3.5,
+      "max_route_temp_c": 9.8,
+      "advisory": "INSULATED_PACK"
+    },
+    {
+      "window_id": "WX-GZ-TP-HEATWAVE",
+      "corridor": "GZ-TP",
+      "start_ts": "2026-12-05T00:00:00Z",
+      "end_ts": "2026-12-06T00:00:00Z",
+      "min_route_temp_c": 27.0,
+      "max_route_temp_c": 38.4,
+      "advisory": "HEAT_WAVE_EMBARGO"
+    }
+  ]
+}

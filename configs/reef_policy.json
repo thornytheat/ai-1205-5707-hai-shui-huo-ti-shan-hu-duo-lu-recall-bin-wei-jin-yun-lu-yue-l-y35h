@@ -1,0 +1,47 @@
+{
+  "policy_edition": "2026.12.01-r1",
+  "version": 1,
+  "thermal_embargo": {
+    "cold_floor_c": 2.0,
+    "heat_ceiling_c": 36.0,
+    "require_insulated_pack_below_c": 12.0,
+    "require_cold_pack_above_c": 28.5
+  },
+  "cites_gate": {
+    "require_appendix_ii_permit": true,
+    "min_quota_remaining": 1,
+    "quarantined_origins": ["RedSea-Wild"],
+    "priority_ranks": {
+      "CITES_PERMIT_REVOKED": 10,
+      "CITES_PERMIT_MISSING": 12,
+      "CITES_WINDOW_INACTIVE": 20,
+      "THERMAL_COLD_SNAP": 30,
+      "THERMAL_HEAT_WAVE": 32,
+      "HARVEST_QUOTA_EXHAUSTED": 40,
+      "ORIGIN_QUARANTINE_HOLD": 50,
+      "TANK_COMPAT_WARNING": 60
+    }
+  },
+  "bm25": {
+    "k1": 1.4,
+    "b": 0.72,
+    "binomial_boost": 2.2,
+    "alias_boost": 1.35,
+    "top_k": 12
+  },
+  "dense_ann": {
+    "num_buckets": 8,
+    "probe_buckets": 3,
+    "softmax_temperature": 0.35,
+    "top_k": 12
+  },
+  "rrf_calibrator": {
+    "rrf_k": 60.0,
+    "bm25_weight": 0.42,
+    "dense_weight": 0.38,
+    "ips_weight": 0.20,
+    "ips_decay_alpha": 0.55,
+    "ips_clip_min": 0.15,
+    "top_n_output": 8
+  }
+}

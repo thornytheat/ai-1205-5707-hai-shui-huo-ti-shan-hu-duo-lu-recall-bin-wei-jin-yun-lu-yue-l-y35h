@@ -1,0 +1,10 @@
+services:
+  aquarium-coral-recall:
+    build: .
+    ports:
+      - "${PORT:-18607}:8000"
+    environment:
+      - REEF_DATA_DIR=/app/sample_data
+      - REEF_CONFIG_PATH=/app/configs/reef_policy.json
+      - REEF_STATE_DIR=/tmp/aquarium_coral_recall
+    restart: unless-stopped
