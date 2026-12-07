@@ -15,6 +15,7 @@
 | `尺度不变 RRF 与校准评估` | 对可活运珊瑚池执行 RRF + IPS 纠偏、稳定 LogSumExp 校准与安全 IR 评估 | `src/aquarium_coral_recall/coral_rrf_calibrator/rrf_calibrator.py` `src/aquarium_coral_recall/coral_rrf_calibrator/contracts.py` | `tests/test_coral_rrf_calibrator.py` |
 | `活运政策 WAL 与失效传播` | 通过乐观锁提交温度/证照/权重版本并向 BM25、门控、校准器广播失效 | `src/aquarium_coral_recall/live_freight_policy/freight_wal.py` `src/aquarium_coral_recall/live_freight_policy/service.py` | `tests/test_live_freight_policy.py` |
 | `禁运拦截台账与对账审计` | 核验放行+拦截守恒不变量并写入 SQLite WAL 与原子 JSON 拦截单 | `src/aquarium_coral_recall/reef_recall_journal/embargo_journal.py` `src/aquarium_coral_recall/reef_recall_journal/contracts.py` | `tests/test_reef_recall_journal.py` |
+| `两阶段发运预占配额 (M8)` | 幂等预留 SKU 采捕与共享 CITES 许可两层配额，凭证化确认/释放，逾期自动归还 | `src/aquarium_coral_recall/shipping_quota_hold/service.py` `src/aquarium_coral_recall/shipping_quota_hold/hold_ledger.py` | `tests/test_shipping_quota_hold.py` |
 
 ## 关键工程约束与不变量
 
@@ -28,3 +29,7 @@
 | INV-06 | 淡水误查或全池被寒潮/CITES 拦截后相关集或候选池为空：显式区分 `EMPTY_RELEVANT_SET`、`ALL_EMBARGOED_EMPTY_POOL` 与 `OK` 三态，安全返回 `0.0` | `src/aquarium_coral_recall/coral_rrf_calibrator/rrf_calibrator.py:179` | `tests/test_coral_rrf_calibrator.py::TestCoralRrfCalibrator::test_empty_relevant_and_embargoed_metrics_safe` |
 | INV-07 | BM25 分数（0..30）与稠密余弦（-1..1）直接相加，高曝光低点击 SKU 霸占前排：基于严格秩次 RRF 融合 + IPS 逆倾向加权纠偏，单路常数倍缩放不改变融合排名与分数 | `src/aquarium_coral_recall/coral_rrf_calibrator/rrf_calibrator.py:70` | `tests/test_coral_rrf_calibrator.py::TestCoralRrfCalibrator::test_scale_invariant_fusion_and_ips_debiasing` |
 | INV-08 | 热更新低温阈值或 BM25 词项权重后下游仍复用旧缓存结果：每次政策提交生成新 `policy_hash`，`rollout_policy` 同步驱逐并核验下游缓存键，不匹配即重算 | `src/aquarium_coral_recall/live_freight_policy/service.py:105` | `tests/test_live_freight_policy.py::TestLiveFreightPolicy::test_policy_hash_cache_invalidation_propagation` |
+| INV-09 | 纯查询占额挤掉真实发货单 vs 发运才占额导致承诺落空：召回路径只读不碰配额台账，独立两阶段预占接口在 `HOLD` 预留、`CONFIRMED` 转消耗 | `src/aquarium_coral_recall/shipping_quota_hold/service.py:96` | `tests/test_e2e_pipeline.py::TestE2EPipeline::test_pure_recall_query_never_consumes_hold_quota` |
+| INV-10 | 多单并发抢同款珊瑚超卖：单条 `BEGIN IMMEDIATE` 事务内原子完成 SKU 池与共享许可池余量校验和 `held` 扣减，不足即回滚 | `src/aquarium_coral_recall/core/reef_sqlite.py:603` | `tests/test_shipping_quota_hold.py::TestShippingQuotaHoldService::test_sku_harvest_quota_cannot_be_oversold_under_concurrency` |
+| INV-11 | 多种珊瑚共用一张 CITES 许可：许可池独立登记 `quota_cap`，跨 SKU 的预留/确认累计量永不超总额，释放与逾期按层归还 | `src/aquarium_coral_recall/shipping_quota_hold/service.py:67` | `tests/test_shipping_quota_hold.py::TestShippingQuotaHoldService::test_shared_permit_pool_cumulative_release_cannot_exceed_cap` |
+| INV-12 | 重试重复扣减、凭证伪造、预占逾期挂死：幂等键加请求指纹回放、HMAC-SHA256 凭证常量时间校验、半开 TTL 自动扫还 | `src/aquarium_coral_recall/shipping_quota_hold/hold_ledger.py:55` | `tests/test_shipping_quota_hold.py::TestShippingQuotaHoldService::test_overdue_holds_are_expired_and_quota_returned` |

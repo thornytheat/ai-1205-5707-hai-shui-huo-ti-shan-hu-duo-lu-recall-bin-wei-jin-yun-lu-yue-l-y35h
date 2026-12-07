@@ -31,6 +31,14 @@ class ReasonCode(str, Enum):
     ALL_EMBARGOED_EMPTY_POOL = "ALL_EMBARGOED_EMPTY_POOL"
     ERR_STALE_POLICY_VERSION = "ERR_STALE_POLICY_VERSION"
     ERR_POLICY_WINDOW_OVERLAP = "ERR_POLICY_WINDOW_OVERLAP"
+    HOLD_QUOTA_EXHAUSTED = "HOLD_QUOTA_EXHAUSTED"
+    HOLD_PERMIT_POOL_EXHAUSTED = "HOLD_PERMIT_POOL_EXHAUSTED"
+    HOLD_SKU_EMBARGOED = "HOLD_SKU_EMBARGOED"
+    HOLD_NOT_FOUND = "HOLD_NOT_FOUND"
+    HOLD_STATE_CONFLICT = "HOLD_STATE_CONFLICT"
+    HOLD_VOUCHER_INVALID = "HOLD_VOUCHER_INVALID"
+    HOLD_IDEMPOTENCY_CONFLICT = "HOLD_IDEMPOTENCY_CONFLICT"
+    HOLD_QUANTITY_INVALID = "HOLD_QUANTITY_INVALID"
 
 
 class StalePolicyVersionError(RuntimeError):
@@ -60,6 +68,84 @@ class PolicyWindowOverlapError(ValueError):
 
 class InvalidCoralInputError(ValueError):
     """Raised when query, tank, or policy payload fails structural validation."""
+
+    def __init__(self, detail: str, code: ReasonCode | None = None) -> None:
+        self.code = code.value if code is not None else "INVALID_INPUT"
+        super().__init__(detail)
+
+
+class QuotaHoldError(RuntimeError):
+    """Base class for two-phase shipping reservation (hold) failures."""
+
+    def __init__(self, code: ReasonCode, detail: str) -> None:
+        self.code = code.value
+        super().__init__(f"{self.code}: {detail}")
+
+
+class QuotaExhaustedError(QuotaHoldError):
+    """Raised when a hold request exceeds the SKU harvest quota or shared CITES permit pool."""
+
+    def __init__(self, code: ReasonCode, scope: str, scope_id: str, requested: int, available: int) -> None:
+        self.scope = scope
+        self.scope_id = scope_id
+        self.requested = requested
+        self.available = available
+        super().__init__(
+            code,
+            f"{scope}={scope_id} requested {requested} but only {available} quota units remain available",
+        )
+
+
+class HoldStateConflictError(QuotaHoldError):
+    """Raised when confirm/release is attempted on a hold in an incompatible lifecycle state."""
+
+    def __init__(self, hold_id: str, current_state: str, attempted_action: str) -> None:
+        self.hold_id = hold_id
+        self.current_state = current_state
+        self.attempted_action = attempted_action
+        super().__init__(
+            ReasonCode.HOLD_STATE_CONFLICT,
+            f"hold={hold_id} is in state {current_state}, cannot apply action {attempted_action}",
+        )
+
+
+class HoldNotFoundError(QuotaHoldError):
+    """Raised when a hold id or idempotency key cannot be resolved."""
+
+    def __init__(self, hold_id: str) -> None:
+        self.hold_id = hold_id
+        super().__init__(ReasonCode.HOLD_NOT_FOUND, f"hold={hold_id} does not exist")
+
+
+class HoldVoucherError(QuotaHoldError):
+    """Raised when a presented hold voucher credential fails signature verification."""
+
+    def __init__(self, hold_id: str) -> None:
+        self.hold_id = hold_id
+        super().__init__(ReasonCode.HOLD_VOUCHER_INVALID, f"voucher signature invalid for hold={hold_id}")
+
+
+class HoldIdempotencyConflictError(QuotaHoldError):
+    """Raised when an idempotency key is reused with a different request payload."""
+
+    def __init__(self, idempotency_key: str) -> None:
+        self.idempotency_key = idempotency_key
+        super().__init__(
+            ReasonCode.HOLD_IDEMPOTENCY_CONFLICT,
+            f"idempotency_key={idempotency_key} already exists with a different request fingerprint",
+        )
+
+
+class EmbargoedHoldError(QuotaHoldError):
+    """Raised when a hold targets a SKU currently blocked by the CITES/thermal compliance gate."""
+
+    def __init__(self, sku_id: str, reason: str) -> None:
+        self.sku_id = sku_id
+        self.reason = reason
+        super().__init__(
+            ReasonCode.HOLD_SKU_EMBARGOED,
+            f"sku={sku_id} blocked by compliance gate ({reason})",
+        )
 
 
 def resolve_state_dir(preferred: str | Path | None = None) -> Path:
@@ -187,6 +273,46 @@ class ReefSqliteStore:
                     created_at TEXT NOT NULL
                 );
                 """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS quota_pools (
+                    scope_type TEXT NOT NULL,
+                    scope_id TEXT NOT NULL,
+                    baseline_cap INTEGER NOT NULL,
+                    held_qty INTEGER NOT NULL DEFAULT 0,
+                    confirmed_qty INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (scope_type, scope_id)
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS shipping_holds (
+                    hold_id TEXT PRIMARY KEY,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    request_fingerprint TEXT NOT NULL,
+                    sku_id TEXT NOT NULL,
+                    permit_id TEXT NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    state TEXT NOT NULL,
+                    corridor TEXT NOT NULL,
+                    ship_ts TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    voucher TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    confirmed_at TEXT,
+                    released_at TEXT,
+                    release_reason TEXT
+                );
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_shipping_holds_state ON shipping_holds(state, expires_at);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_shipping_holds_sku ON shipping_holds(sku_id, state);"
             )
 
     def get_latest_policy(self) -> dict[str, Any] | None:
@@ -378,3 +504,275 @@ class ReefSqliteStore:
                 }
                 for r in rows
             ]
+
+    # ------------------------------------------------------------------
+    # M8: two-phase shipping quota holds
+    # ------------------------------------------------------------------
+
+    def ensure_quota_pool(self, scope_type: str, scope_id: str, baseline_cap: int, now_iso: str) -> None:
+        """Idempotently register a quota pool (SKU harvest quota or shared CITES permit cap)."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            conn.execute(
+                """
+                INSERT INTO quota_pools (scope_type, scope_id, baseline_cap, held_qty, confirmed_qty, updated_at)
+                VALUES (?, ?, ?, 0, 0, ?)
+                ON CONFLICT(scope_type, scope_id) DO NOTHING;
+                """,
+                (scope_type, scope_id, int(baseline_cap), now_iso),
+            )
+            conn.execute("COMMIT;")
+
+    def get_quota_pool(self, scope_type: str, scope_id: str) -> dict[str, int] | None:
+        """Read a single quota pool ledger row."""
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT scope_type, scope_id, baseline_cap, held_qty, confirmed_qty, updated_at
+                FROM quota_pools WHERE scope_type = ? AND scope_id = ?;
+                """,
+                (scope_type, scope_id),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "scope_type": str(row["scope_type"]),
+                "scope_id": str(row["scope_id"]),
+                "baseline_cap": int(row["baseline_cap"]),
+                "held_qty": int(row["held_qty"]),
+                "confirmed_qty": int(row["confirmed_qty"]),
+                "updated_at": str(row["updated_at"]),
+            }
+
+    def list_quota_pools(self) -> list[dict[str, Any]]:
+        """Read all registered quota pool ledger rows."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT scope_type, scope_id, baseline_cap, held_qty, confirmed_qty, updated_at
+                FROM quota_pools ORDER BY scope_type, scope_id;
+                """
+            ).fetchall()
+            return [
+                {
+                    "scope_type": str(r["scope_type"]),
+                    "scope_id": str(r["scope_id"]),
+                    "baseline_cap": int(r["baseline_cap"]),
+                    "held_qty": int(r["held_qty"]),
+                    "confirmed_qty": int(r["confirmed_qty"]),
+                    "updated_at": str(r["updated_at"]),
+                }
+                for r in rows
+            ]
+
+    def get_hold_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        """Look up a hold by its client-supplied idempotency key."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM shipping_holds WHERE idempotency_key = ?;",
+                (idempotency_key,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def get_hold(self, hold_id: str) -> dict[str, Any] | None:
+        """Look up a hold by its system-generated hold id."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM shipping_holds WHERE hold_id = ?;", (hold_id,)).fetchone()
+            return dict(row) if row is not None else None
+
+    def list_holds(self, state: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        """List holds optionally filtered by lifecycle state."""
+        with self.connect() as conn:
+            if state is None:
+                rows = conn.execute(
+                    "SELECT * FROM shipping_holds ORDER BY rowid DESC LIMIT ?;",
+                    (max(1, limit),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM shipping_holds WHERE state = ? ORDER BY rowid DESC LIMIT ?;",
+                    (state, max(1, limit)),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_expired_holds(self, now_iso: str) -> list[dict[str, Any]]:
+        """Return active holds whose half-open expiry instant has passed (expires_at <= now)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM shipping_holds WHERE state = 'HOLD' AND expires_at <= ? ORDER BY rowid;",
+                (now_iso,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def reserve_hold_atomically(self, hold: dict[str, Any], now_iso: str) -> tuple[bool, str, dict[str, int] | None]:
+        """Check both quota pools and debit them together with the hold insert in one WAL transaction.
+
+        Returns ``(ok, code, snapshot)`` where ``code`` is one of
+        ``OK`` / ``SKU_EXHAUSTED`` / ``PERMIT_EXHAUSTED`` / ``POOL_MISSING`` and
+        ``snapshot`` reports the offending pool's cap/held/confirmed counters.
+        """
+        conn = self.connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            sku_row = conn.execute(
+                "SELECT baseline_cap, held_qty, confirmed_qty FROM quota_pools "
+                "WHERE scope_type = 'SKU' AND scope_id = ?;",
+                (hold["sku_id"],),
+            ).fetchone()
+            if sku_row is None:
+                conn.execute("ROLLBACK;")
+                return False, "POOL_MISSING", None
+
+            sku_available = int(sku_row["baseline_cap"]) - int(sku_row["held_qty"]) - int(sku_row["confirmed_qty"])
+            if sku_available < int(hold["quantity"]):
+                conn.execute("ROLLBACK;")
+                return False, "SKU_EXHAUSTED", {
+                    "baseline_cap": int(sku_row["baseline_cap"]),
+                    "held_qty": int(sku_row["held_qty"]),
+                    "confirmed_qty": int(sku_row["confirmed_qty"]),
+                    "available_qty": sku_available,
+                }
+
+            permit_snapshot: dict[str, int] | None = None
+            if hold["permit_id"]:
+                permit_row = conn.execute(
+                    "SELECT baseline_cap, held_qty, confirmed_qty FROM quota_pools "
+                    "WHERE scope_type = 'PERMIT' AND scope_id = ?;",
+                    (hold["permit_id"],),
+                ).fetchone()
+                if permit_row is None:
+                    conn.execute("ROLLBACK;")
+                    return False, "POOL_MISSING", None
+                permit_available = (
+                    int(permit_row["baseline_cap"])
+                    - int(permit_row["held_qty"])
+                    - int(permit_row["confirmed_qty"])
+                )
+                if permit_available < int(hold["quantity"]):
+                    conn.execute("ROLLBACK;")
+                    return False, "PERMIT_EXHAUSTED", {
+                        "baseline_cap": int(permit_row["baseline_cap"]),
+                        "held_qty": int(permit_row["held_qty"]),
+                        "confirmed_qty": int(permit_row["confirmed_qty"]),
+                        "available_qty": permit_available,
+                    }
+                permit_snapshot = {
+                    "baseline_cap": int(permit_row["baseline_cap"]),
+                    "held_qty": int(permit_row["held_qty"]),
+                    "confirmed_qty": int(permit_row["confirmed_qty"]),
+                    "available_qty": permit_available,
+                }
+
+            conn.execute(
+                """
+                INSERT INTO shipping_holds (
+                    hold_id, idempotency_key, request_fingerprint, sku_id, permit_id, quantity,
+                    state, corridor, ship_ts, expires_at, voucher, created_at,
+                    confirmed_at, released_at, release_reason
+                ) VALUES (?, ?, ?, ?, ?, ?, 'HOLD', ?, ?, ?, ?, ?, NULL, NULL, NULL);
+                """,
+                (
+                    hold["hold_id"],
+                    hold["idempotency_key"],
+                    hold["request_fingerprint"],
+                    hold["sku_id"],
+                    hold["permit_id"],
+                    int(hold["quantity"]),
+                    hold["corridor"],
+                    hold["ship_ts"],
+                    hold["expires_at"],
+                    hold["voucher"],
+                    now_iso,
+                ),
+            )
+            conn.execute(
+                "UPDATE quota_pools SET held_qty = held_qty + ?, updated_at = ? "
+                "WHERE scope_type = 'SKU' AND scope_id = ?;",
+                (int(hold["quantity"]), now_iso, hold["sku_id"]),
+            )
+            if hold["permit_id"]:
+                conn.execute(
+                    "UPDATE quota_pools SET held_qty = held_qty + ?, updated_at = ? "
+                    "WHERE scope_type = 'PERMIT' AND scope_id = ?;",
+                    (int(hold["quantity"]), now_iso, hold["permit_id"]),
+                )
+            conn.execute("COMMIT;")
+            return True, "OK", permit_snapshot
+        except Exception:
+            try:
+                conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def transition_hold(
+        self,
+        hold_id: str,
+        expected_state: str,
+        target_state: str,
+        now_iso: str,
+        release_reason: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically transition a hold state and settle held quota (confirm converts, release refunds)."""
+        conn = self.connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            row = conn.execute(
+                "SELECT * FROM shipping_holds WHERE hold_id = ?;",
+                (hold_id,),
+            ).fetchone()
+            if row is None:
+                conn.execute("ROLLBACK;")
+                return None
+            if str(row["state"]) != expected_state:
+                conn.execute("ROLLBACK;")
+                return dict(row)
+            qty = int(row["quantity"])
+            sku_id = str(row["sku_id"])
+            permit_id = str(row["permit_id"])
+
+            if target_state == "CONFIRMED":
+                conn.execute(
+                    "UPDATE quota_pools SET held_qty = held_qty - ?, confirmed_qty = confirmed_qty + ?, "
+                    "updated_at = ? WHERE scope_type = 'SKU' AND scope_id = ?;",
+                    (qty, qty, now_iso, sku_id),
+                )
+                if permit_id:
+                    conn.execute(
+                        "UPDATE quota_pools SET held_qty = held_qty - ?, confirmed_qty = confirmed_qty + ?, "
+                        "updated_at = ? WHERE scope_type = 'PERMIT' AND scope_id = ?;",
+                        (qty, qty, now_iso, permit_id),
+                    )
+                conn.execute(
+                    "UPDATE shipping_holds SET state = 'CONFIRMED', confirmed_at = ? WHERE hold_id = ?;",
+                    (now_iso, hold_id),
+                )
+            else:  # RELEASED / EXPIRED: refund held units back to the available pool
+                conn.execute(
+                    "UPDATE quota_pools SET held_qty = held_qty - ?, updated_at = ? "
+                    "WHERE scope_type = 'SKU' AND scope_id = ?;",
+                    (qty, now_iso, sku_id),
+                )
+                if permit_id:
+                    conn.execute(
+                        "UPDATE quota_pools SET held_qty = held_qty - ?, updated_at = ? "
+                        "WHERE scope_type = 'PERMIT' AND scope_id = ?;",
+                        (qty, now_iso, permit_id),
+                    )
+                conn.execute(
+                    "UPDATE shipping_holds SET state = ?, released_at = ?, release_reason = ? WHERE hold_id = ?;",
+                    (target_state, now_iso, release_reason, hold_id),
+                )
+            conn.execute("COMMIT;")
+            refreshed = conn.execute("SELECT * FROM shipping_holds WHERE hold_id = ?;", (hold_id,)).fetchone()
+            return dict(refreshed) if refreshed is not None else None
+        except Exception:
+            try:
+                conn.execute("ROLLBACK;")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()

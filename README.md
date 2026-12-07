@@ -25,12 +25,13 @@
 │   ├── coral_rrf_calibrator/             # M5: 尺度不变 RRF + IPS 纠偏、LogSumExp 校准与安全指标
 │   ├── live_freight_policy/              # M6: WAL 乐观锁政策发布与跨模块缓存失效联动
 │   ├── reef_recall_journal/              # M7: 放行/拦截守恒审计台账与原子拦截单导出
+│   ├── shipping_quota_hold/              # M8: 两阶段发运预占、共享许可配额池与逾期归还
 │   ├── pipeline.py                       # 顶层流水线编排
-│   ├── cli.py                            # CLI 入口（demo / degraded / query / policy-rollout / journal）
+│   ├── cli.py                            # CLI 入口（demo / degraded / query / policy-rollout / journal / hold）
 │   └── server.py                         # 标准库 ThreadingHTTPServer 与纯函数路由器
 ├── docs/
 │   └── SPEC.md                           # 数学公式、DAG 边界与接口契约
-└── tests/                                # 8 个独立 unittest 测试文件（49 个测试用例）
+└── tests/                                # 9 个独立 unittest 测试文件（74 个测试用例）
 ```
 
 ## 快速运行
@@ -56,6 +57,18 @@ PYTHONPATH=src python3 -m aquarium_coral_recall.cli query \
   --corridor SZ-SH \
   --ship-ts 2026-12-05T14:00:00Z \
   --par 350 --salinity 35.0
+
+# M8 两阶段发运预占：预留 3 只 Montipora（纯查询不占额，仅 hold 子命令写配额台账）
+PYTHONPATH=src python3 -m aquarium_coral_recall.cli hold \
+  --sku CORAL-MONTI-004 --qty 3 \
+  --idempotency-key order-7788-1 --ttl 900
+# 回执携带 voucher 预占凭证与 SKU/共享 CITES 许可两层剩余配额；确认发货：
+PYTHONPATH=src python3 -m aquarium_coral_recall.cli confirm-hold \
+  --hold-id HOLD-XXXX --voucher RHV1.HOLD-XXXX.xxxxxxxx
+# 主动取消或扫描逾期未确认预占（名额自动归还两层配额池）
+PYTHONPATH=src python3 -m aquarium_coral_recall.cli release-hold --hold-id HOLD-XXXX --voucher RHV1.xxxx
+PYTHONPATH=src python3 -m aquarium_coral_recall.cli sweep-holds
+PYTHONPATH=src python3 -m aquarium_coral_recall.cli quota-pools
 ```
 
 ### 3. 启动标准库 HTTP API 服务（宿主机端口 `18607`）
@@ -65,4 +78,11 @@ docker compose up --build -d
 curl -s http://127.0.0.1:18607/healthz
 curl -s http://127.0.0.1:18607/routes
 curl -s -X POST http://127.0.0.1:18607/api/v1/reef/demo | head -n 40
+
+# M8 发运预占（同一 idempotency_key 重试不重复扣减，回执含 voucher 与剩余配额）
+curl -s -X POST http://127.0.0.1:18607/api/v1/reef/holds \
+  -H 'Content-Type: application/json' \
+  -d '{"idempotency_key":"order-7788-1","sku_id":"CORAL-MONTI-004","quantity":3,"ttl_seconds":900}'
+curl -s http://127.0.0.1:18607/api/v1/reef/quota-pools
+curl -s -X POST http://127.0.0.1:18607/api/v1/reef/holds/sweep -d '{}'
 ```

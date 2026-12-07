@@ -142,6 +142,116 @@ class TestE2EPipeline(unittest.TestCase):
         self.assertTrue(resolved.exists())
         self.assertTrue(resolved.is_dir())
 
+    def test_hold_reserve_confirm_release_http_lifecycle(self) -> None:
+        # Phase 1: reserve via HTTP with an idempotency key; receipt carries voucher and quota.
+        code, hold_body = dispatch_request(
+            self.pipeline,
+            "POST",
+            "/api/v1/reef/holds",
+            {
+                "idempotency_key": "e2e-hold-1",
+                "sku_id": "CORAL-ACRO-002",
+                "quantity": 2,
+                "corridor": "SZ-SH",
+                "ship_ts": "2026-12-05T14:00:00Z",
+            },
+        )
+        self.assertEqual(code, HTTPStatus.OK)
+        self.assertEqual(hold_body["state"], "HOLD")
+        self.assertTrue(hold_body["voucher"].startswith("RHV1."))
+        self.assertEqual(hold_body["remaining_quota"]["sku"]["available_qty"], 4)
+        self.assertEqual(hold_body["remaining_quota"]["permit"]["available_qty"], 118)
+
+        # Retrying the exact same request must replay the same hold without double debit.
+        code_retry, retry_body = dispatch_request(
+            self.pipeline,
+            "POST",
+            "/api/v1/reef/holds",
+            {
+                "idempotency_key": "e2e-hold-1",
+                "sku_id": "CORAL-ACRO-002",
+                "quantity": 2,
+                "corridor": "SZ-SH",
+                "ship_ts": "2026-12-05T14:00:00Z",
+            },
+        )
+        self.assertEqual(code_retry, HTTPStatus.OK)
+        self.assertTrue(retry_body["idempotent_replay"])
+        self.assertEqual(retry_body["hold_id"], hold_body["hold_id"])
+
+        # Quota pool inspection endpoint reflects the single debit.
+        code_pools, pools = dispatch_request(self.pipeline, "GET", "/api/v1/reef/quota-pools")
+        self.assertEqual(code_pools, HTTPStatus.OK)
+        sku_pool = next(p for p in pools["sku_pools"] if p["scope_id"] == "CORAL-ACRO-002")
+        self.assertEqual(sku_pool["held_qty"], 2)
+
+        # Phase 2: confirm converts the hold into confirmed consumption.
+        code_cf, confirm_body = dispatch_request(
+            self.pipeline,
+            "POST",
+            "/api/v1/reef/holds/confirm",
+            {"hold_id": hold_body["hold_id"], "voucher": hold_body["voucher"]},
+        )
+        self.assertEqual(code_cf, HTTPStatus.OK)
+        self.assertEqual(confirm_body["state"], "CONFIRMED")
+        self.assertEqual(confirm_body["remaining_quota"]["sku"]["confirmed_qty"], 2)
+
+    def test_hold_oversubscription_and_embargo_return_conflict_status(self) -> None:
+        # Requesting more than the SKU harvest quota returns HTTP 409 with remaining availability.
+        code, body = dispatch_request(
+            self.pipeline,
+            "POST",
+            "/api/v1/reef/holds",
+            {"idempotency_key": "e2e-over-1", "sku_id": "CORAL-ACRO-002", "quantity": 99},
+        )
+        self.assertEqual(code, HTTPStatus.CONFLICT)
+        self.assertEqual(body["error"], ReasonCode.HOLD_QUOTA_EXHAUSTED.value)
+        self.assertEqual(body["available_qty"], 6)
+
+        # Embargoed route (cold snap on QD-HRB morning) is rejected before any ledger debit.
+        code_emb, emb_body = dispatch_request(
+            self.pipeline,
+            "POST",
+            "/api/v1/reef/holds",
+            {
+                "idempotency_key": "e2e-emb-1",
+                "sku_id": "CORAL-ACRO-001",
+                "quantity": 1,
+                "corridor": "QD-HRB",
+                "ship_ts": "2026-12-05T06:00:00Z",
+            },
+        )
+        self.assertEqual(code_emb, HTTPStatus.CONFLICT)
+        self.assertEqual(emb_body["error"], ReasonCode.HOLD_SKU_EMBARGOED.value)
+
+        # Malformed hold request is a 422, and an unknown hold is a 404.
+        code_bad, bad_body = dispatch_request(
+            self.pipeline, "POST", "/api/v1/reef/holds", {"sku_id": "CORAL-ACRO-002"}
+        )
+        self.assertEqual(code_bad, HTTPStatus.UNPROCESSABLE_ENTITY)
+        code_missing, missing_body = dispatch_request(
+            self.pipeline, "GET", "/api/v1/reef/holds/HOLD-UNKNOWN"
+        )
+        self.assertEqual(code_missing, HTTPStatus.NOT_FOUND)
+        self.assertEqual(missing_body["error"], ReasonCode.HOLD_NOT_FOUND.value)
+
+    def test_pure_recall_query_never_consumes_hold_quota(self) -> None:
+        _, before = dispatch_request(self.pipeline, "GET", "/api/v1/reef/quota-pools")
+        dispatch_request(
+            self.pipeline,
+            "POST",
+            "/api/v1/reef/recall",
+            {
+                "query": "Acropora tenuis 长枝",
+                "route_corridor": "SZ-SH",
+                "ship_ts": "2026-12-05T14:00:00Z",
+                "tank": {"par_umol": 350.0, "flow_index": 0.85, "alk_dkh": 7.8, "salinity_ppt": 35.0},
+                "record_journal": False,
+            },
+        )
+        _, after = dispatch_request(self.pipeline, "GET", "/api/v1/reef/quota-pools")
+        self.assertEqual(before, after)
+
 
 if __name__ == "__main__":
     unittest.main()

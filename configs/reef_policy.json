@@ -43,5 +43,9 @@
     "ips_decay_alpha": 0.55,
     "ips_clip_min": 0.15,
     "top_n_output": 8
+  },
+  "shipping_hold": {
+    "default_ttl_seconds": 900,
+    "max_ttl_seconds": 86400
   }
 }

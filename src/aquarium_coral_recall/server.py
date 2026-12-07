@@ -10,12 +10,19 @@ from typing import Any, Sequence
 from urllib.parse import parse_qs, urlparse
 
 from aquarium_coral_recall.core.reef_sqlite import (
+    EmbargoedHoldError,
+    HoldIdempotencyConflictError,
+    HoldNotFoundError,
+    HoldStateConflictError,
+    HoldVoucherError,
     InvalidCoralInputError,
     PolicyWindowOverlapError,
+    QuotaExhaustedError,
     StalePolicyVersionError,
 )
 from aquarium_coral_recall.live_freight_policy.contracts import PolicyRolloutRequest
 from aquarium_coral_recall.pipeline import CoralRecallPipeline
+from aquarium_coral_recall.shipping_quota_hold import HoldRequest
 
 ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/healthz", "summary": "Liveness and active policy hash"},
@@ -26,6 +33,13 @@ ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/v1/reef/policy/rollout", "summary": "Commit optimistic-locked policy rollout"},
     {"method": "POST", "path": "/api/v1/reef/demo", "summary": "Execute standard reef demo scenario suite"},
     {"method": "POST", "path": "/api/v1/reef/degraded", "summary": "Execute degraded empty-relevant diagnostic suite"},
+    {"method": "POST", "path": "/api/v1/reef/holds", "summary": "Reserve shipping quota (phase-1 hold) with idempotency key"},
+    {"method": "POST", "path": "/api/v1/reef/holds/confirm", "summary": "Confirm dispatch and convert held quota to confirmed"},
+    {"method": "POST", "path": "/api/v1/reef/holds/release", "summary": "Release an active hold and refund quota"},
+    {"method": "POST", "path": "/api/v1/reef/holds/sweep", "summary": "Expire overdue holds and return their quota"},
+    {"method": "GET", "path": "/api/v1/reef/holds", "summary": "List holds optionally filtered by lifecycle state"},
+    {"method": "GET", "path": "/api/v1/reef/holds/{hold_id}", "summary": "Inspect one hold with remaining quota"},
+    {"method": "GET", "path": "/api/v1/reef/quota-pools", "summary": "List SKU and shared CITES permit quota pool balances"},
 )
 
 
@@ -102,10 +116,64 @@ def dispatch_request(
         if method == "POST" and path == "/api/v1/reef/degraded":
             return HTTPStatus.OK, pipeline.run_degraded_suite()
 
+        # ----- M8: two-phase shipping quota holds -----
+
+        if method == "POST" and path == "/api/v1/reef/holds":
+            if "idempotency_key" not in body or "sku_id" not in body or "quantity" not in body:
+                raise InvalidCoralInputError(
+                    "hold request requires 'idempotency_key', 'sku_id', and 'quantity' fields"
+                )
+            receipt = pipeline.reserve_hold(HoldRequest.from_dict(body))
+            return HTTPStatus.OK, receipt
+
+        if method == "POST" and path == "/api/v1/reef/holds/confirm":
+            if "hold_id" not in body or "voucher" not in body:
+                raise InvalidCoralInputError("confirm requires 'hold_id' and 'voucher' fields")
+            return HTTPStatus.OK, pipeline.confirm_hold(
+                hold_id=str(body["hold_id"]),
+                voucher=str(body["voucher"]),
+            )
+
+        if method == "POST" and path == "/api/v1/reef/holds/release":
+            if "hold_id" not in body or "voucher" not in body:
+                raise InvalidCoralInputError("release requires 'hold_id' and 'voucher' fields")
+            return HTTPStatus.OK, pipeline.release_hold(
+                hold_id=str(body["hold_id"]),
+                voucher=str(body["voucher"]),
+                reason=str(body.get("reason", "CLIENT_CANCEL")),
+            )
+
+        if method == "POST" and path == "/api/v1/reef/holds/sweep":
+            return HTTPStatus.OK, pipeline.sweep_expired_holds()
+
+        if method == "GET" and path == "/api/v1/reef/holds":
+            state = query_params.get("state", [None])[0]
+            limit = max(1, min(200, int(query_params.get("limit", ["50"])[0])))
+            return HTTPStatus.OK, pipeline.list_holds(state=state, limit=limit)
+
+        if method == "GET" and path.startswith("/api/v1/reef/holds/"):
+            hold_id = path.rsplit("/", 1)[-1]
+            return HTTPStatus.OK, pipeline.get_hold_status(hold_id=hold_id)
+
+        if method == "GET" and path == "/api/v1/reef/quota-pools":
+            return HTTPStatus.OK, pipeline.get_quota_pools()
+
         return HTTPStatus.NOT_FOUND, {"error": "NOT_FOUND", "path": path, "method": method}
 
     except (StalePolicyVersionError, PolicyWindowOverlapError) as exc:
         return HTTPStatus.CONFLICT, {"error": exc.code, "detail": str(exc)}
+    except (QuotaExhaustedError, EmbargoedHoldError) as exc:
+        return HTTPStatus.CONFLICT, {
+            "error": exc.code,
+            "detail": str(exc),
+            "available_qty": getattr(exc, "available", None),
+        }
+    except (HoldStateConflictError, HoldIdempotencyConflictError) as exc:
+        return HTTPStatus.CONFLICT, {"error": exc.code, "detail": str(exc)}
+    except HoldVoucherError as exc:
+        return HTTPStatus.FORBIDDEN, {"error": exc.code, "detail": str(exc)}
+    except HoldNotFoundError as exc:
+        return HTTPStatus.NOT_FOUND, {"error": exc.code, "detail": str(exc)}
     except (InvalidCoralInputError, ValueError, TypeError, KeyError) as exc:
         return HTTPStatus.UNPROCESSABLE_ENTITY, {"error": "INVALID_INPUT", "detail": str(exc)}
 

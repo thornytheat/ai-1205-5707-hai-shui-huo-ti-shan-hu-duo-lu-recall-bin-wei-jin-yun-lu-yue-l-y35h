@@ -8,6 +8,7 @@ from typing import Sequence
 
 from aquarium_coral_recall.live_freight_policy.contracts import PolicyRolloutRequest
 from aquarium_coral_recall.pipeline import CoralRecallPipeline
+from aquarium_coral_recall.shipping_quota_hold import HoldRequest
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -43,6 +44,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     j_cmd = sub.add_parser("journal", help="Inspect recent embargo and policy rollout journal rows")
     j_cmd.add_argument("--limit", type=int, default=10, help="Maximum entries to inspect")
+
+    hold_cmd = sub.add_parser("hold", help="Reserve two-phase shipping quota for one coral SKU")
+    hold_cmd.add_argument("--sku", required=True, help="Coral SKU id to reserve (e.g. CORAL-ACRO-001)")
+    hold_cmd.add_argument("--qty", type=int, required=True, help="Reservation quantity (positive integer)")
+    hold_cmd.add_argument("--idempotency-key", required=True, help="Client idempotency key for safe retries")
+    hold_cmd.add_argument("--corridor", default="SZ-SH", help="Shipping route corridor")
+    hold_cmd.add_argument("--ship-ts", default="2026-12-05T14:00:00Z", help="UTC ISO-8601 shipment timestamp")
+    hold_cmd.add_argument("--ttl", type=int, default=None, help="Hold TTL in seconds before auto-return")
+
+    confirm_cmd = sub.add_parser("confirm-hold", help="Confirm dispatch against a reservation voucher")
+    confirm_cmd.add_argument("--hold-id", required=True, help="System hold id returned by the hold command")
+    confirm_cmd.add_argument("--voucher", required=True, help="HMAC voucher credential returned by the hold command")
+
+    release_cmd = sub.add_parser("release-hold", help="Release an active hold and refund quota")
+    release_cmd.add_argument("--hold-id", required=True, help="System hold id to release")
+    release_cmd.add_argument("--voucher", required=True, help="HMAC voucher credential of the hold")
+    release_cmd.add_argument("--reason", default="CLIENT_CANCEL", help="Release reason recorded in the ledger")
+
+    sub.add_parser("sweep-holds", help="Expire overdue holds and return their reserved quota")
+
+    pools_cmd = sub.add_parser("quota-pools", help="List SKU harvest and shared CITES permit pool balances")
+    pools_cmd.add_argument("--state", default=None, help="Optional hold state filter when listing holds")
     return parser
 
 
@@ -94,6 +117,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         )
         output = receipt.to_dict()
+    elif args.command == "hold":
+        output = pipeline.reserve_hold(
+            HoldRequest(
+                idempotency_key=args.idempotency_key,
+                sku_id=args.sku,
+                quantity=args.qty,
+                corridor=args.corridor,
+                ship_ts=args.ship_ts,
+                ttl_seconds=args.ttl,
+            )
+        )
+    elif args.command == "confirm-hold":
+        output = pipeline.confirm_hold(hold_id=args.hold_id, voucher=args.voucher)
+    elif args.command == "release-hold":
+        output = pipeline.release_hold(hold_id=args.hold_id, voucher=args.voucher, reason=args.reason)
+    elif args.command == "sweep-holds":
+        output = pipeline.sweep_expired_holds()
+    elif args.command == "quota-pools":
+        output = pipeline.get_quota_pools()
     else:
         output = pipeline.journal.get_audit_summary(limit=args.limit).to_dict()
 

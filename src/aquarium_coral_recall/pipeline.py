@@ -20,6 +20,11 @@ from aquarium_coral_recall.live_freight_policy.contracts import PolicyRolloutReq
 from aquarium_coral_recall.live_freight_policy.service import LiveFreightPolicyService
 from aquarium_coral_recall.reef_intent_parser.service import ReefIntentParserService
 from aquarium_coral_recall.reef_recall_journal.service import ReefRecallJournalService
+from aquarium_coral_recall.shipping_quota_hold import (
+    HoldRequest,
+    HoldServiceConfig,
+    ShippingQuotaHoldService,
+)
 from aquarium_coral_recall.species_bm25_lane.contracts import Bm25Config, CoralSkuRecord
 from aquarium_coral_recall.species_bm25_lane.service import SpeciesBm25LaneService
 from aquarium_coral_recall.tank_compat_dense.contracts import CoralHabitatProfile, DenseAnnConfig
@@ -99,6 +104,13 @@ class CoralRecallPipeline:
             config=RrfCalibratorConfig.from_policy_dict(policy_payload),
         )
         self.journal = ReefRecallJournalService(store=self.store, snapshot_dir=state_root)
+        self.hold_service = ShippingQuotaHoldService(
+            store=self.store,
+            catalog=self.catalog,
+            config=HoldServiceConfig.from_policy_dict(policy_payload),
+            embargo_gate=self.embargo_gate,
+            permits=self.permits,
+        )
         self.policy_manager = LiveFreightPolicyService(
             store=self.store,
             initial_policy=policy_payload,
@@ -193,6 +205,36 @@ class CoralRecallPipeline:
             relevant_skus=scenario.get("relevant_skus"),
             record_journal=record_journal,
         )
+
+    def reserve_hold(self, request: HoldRequest) -> dict[str, Any]:
+        """Phase 1: reserve SKU harvest quota and shared CITES permit quota without confirming dispatch."""
+        policy_snap = self.policy_manager.current_policy()
+        receipt = self.hold_service.reserve(request, policy_hash=policy_snap.policy_hash)
+        return receipt.to_dict()
+
+    def confirm_hold(self, hold_id: str, voucher: str) -> dict[str, Any]:
+        """Phase 2a: confirm shipment; held units convert into confirmed quota consumption."""
+        return self.hold_service.confirm(hold_id=hold_id, voucher=voucher).to_dict()
+
+    def release_hold(self, hold_id: str, voucher: str, reason: str = "CLIENT_CANCEL") -> dict[str, Any]:
+        """Phase 2b: cancel an active hold and refund both quota pools."""
+        return self.hold_service.release(hold_id=hold_id, voucher=voucher, reason=reason).to_dict()
+
+    def get_hold_status(self, hold_id: str) -> dict[str, Any]:
+        """Read a hold receipt with current remaining quota without mutating ledger counters."""
+        return self.hold_service.get_hold_status(hold_id).to_dict()
+
+    def list_holds(self, state: str | None = None, limit: int = 50) -> dict[str, Any]:
+        """List hold records optionally filtered by lifecycle state."""
+        return {"holds": self.hold_service.list_holds(state=state, limit=limit)}
+
+    def get_quota_pools(self) -> dict[str, Any]:
+        """Return remaining-quota views for every SKU harvest pool and shared CITES permit pool."""
+        return self.hold_service.list_pools()
+
+    def sweep_expired_holds(self) -> dict[str, Any]:
+        """Expire overdue holds and return their reserved units to the available quota pools."""
+        return self.hold_service.sweep_expired().to_dict()
 
     def run_demo_suite(self) -> dict[str, Any]:
         """Run standard reef recall and embargo scenarios from sample_data."""
